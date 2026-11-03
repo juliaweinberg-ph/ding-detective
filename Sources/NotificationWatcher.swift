@@ -114,7 +114,8 @@ final class NotificationWatcher {
             results.append(IncomingNotification(
                 rec: recID,
                 bundleID: identifier,
-                date: delivered > 0 ? Date(timeIntervalSinceReferenceDate: delivered) : Date(),
+                // Scheduled notifications can carry a future date; we can only have seen it by now.
+                date: delivered > 0 ? min(Date(timeIntervalSinceReferenceDate: delivered), Date()) : Date(),
                 title: request["titl"] as? String,
                 subtitle: request["subt"] as? String,
                 body: request["body"] as? String))

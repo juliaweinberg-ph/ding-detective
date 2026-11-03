@@ -127,8 +127,9 @@ final class DingStore: ObservableObject {
             if ding.date >= startOfDay { stat.today += 1 }
             if ding.date > stat.last { stat.last = ding.date }
             if ding.date > dayAgo {
-                let hoursAgo = Int(Date().timeIntervalSince(ding.date) / 3600)
-                stat.hourly[23 - min(23, hoursAgo)] += 1
+                // Clamp: a future-dated ding (scheduled notification, clock change) would index past the end.
+                let hoursAgo = max(0, min(23, Int(Date().timeIntervalSince(ding.date) / 3600)))
+                stat.hourly[23 - hoursAgo] += 1
             }
             byApp[id] = stat
         }
