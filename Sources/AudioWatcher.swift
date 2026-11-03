@@ -139,7 +139,8 @@ final class AudioWatcher {
     ]
 
     private func shouldMute(_ bundleID: String, now: Date) -> Bool {
-        guard silent, tapsEnabled, !Self.alwaysAudibleApps.contains(bundleID) else { return false }
+        guard silent, tapsEnabled, !Self.alwaysAudibleApps.contains(bundleID),
+              !store.ignored.contains(bundleID) else { return false }
         let source = sources[bundleID]
         return now >= (source?.audibleUntil ?? .distantPast) && now >= (source?.mediaUntil ?? .distantPast)
     }
@@ -173,7 +174,16 @@ final class AudioWatcher {
             guard var proc = procs[object] else { continue }
 
             if proc.isSystemSounds { continue }
-            guard let app = proc.app, !store.ignored.contains(app.bundleID) else { continue }
+            guard let app = proc.app else { continue }
+            if store.ignored.contains(app.bundleID) {
+                // Newly ignored: stop listening to it (applyMuting has already unmuted it).
+                if let tap = proc.tap, !tap.isMuted {
+                    tap.invalidate()
+                    procs[object]?.tap = nil
+                    procs[object]?.tapReadyAt = nil
+                }
+                continue
+            }
 
             let running = CA.isRunningOutput(object)
             if running {

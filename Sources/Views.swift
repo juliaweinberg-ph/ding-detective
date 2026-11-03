@@ -17,6 +17,118 @@ enum Theme {
     }
 }
 
+// MARK: - Tooltips
+
+/// Hover tooltips drawn in their own little window. AppKit's built-in tooltips are unreliable in a
+/// panel that never activates its app, which is exactly what this widget is.
+@MainActor
+final class TooltipController {
+    static let shared = TooltipController()
+    private var panel: NSPanel?
+    private var hosting: NSHostingView<TipBubble>?
+    private var owner: UUID?
+    private var clickMonitor: Any?
+
+    func show(_ text: String, owner id: UUID) {
+        let bubble = TipBubble(text: text)
+        if panel == nil {
+            let p = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+            p.isOpaque = false
+            p.backgroundColor = .clear
+            p.hasShadow = true
+            p.ignoresMouseEvents = true
+            p.level = .popUpMenu
+            p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+            let h = NSHostingView(rootView: bubble)
+            p.contentView = h
+            panel = p
+            hosting = h
+            clickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { event in
+                TooltipController.shared.hideAll()
+                return event
+            }
+        }
+        guard let panel, let hosting else { return }
+        hosting.rootView = bubble
+        let size = hosting.fittingSize
+        let mouse = NSEvent.mouseLocation
+        var origin = NSPoint(x: mouse.x + 12, y: mouse.y - size.height - 14)
+        if let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) })?.visibleFrame {
+            origin.x = min(max(origin.x, screen.minX + 4), screen.maxX - size.width - 4)
+            if origin.y < screen.minY + 4 { origin.y = mouse.y + 18 }
+        }
+        panel.setFrame(NSRect(origin: origin, size: size), display: true)
+        owner = id
+        panel.alphaValue = 0
+        panel.orderFrontRegardless()
+        NSAnimationContext.runAnimationGroup { $0.duration = 0.12; panel.animator().alphaValue = 1 }
+    }
+
+    func hide(owner id: UUID) {
+        guard owner == id else { return }
+        hideAll()
+    }
+
+    func hideAll() {
+        owner = nil
+        panel?.orderOut(nil)
+    }
+}
+
+struct TipBubble: View {
+    let text: String
+    var body: some View {
+        // Wrap at 240pt, but let short tips hug their text.
+        let natural = (text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 11.5)]).width
+        Text(text)
+            .font(.system(size: 11.5))
+            .foregroundStyle(.white.opacity(0.92))
+            .multilineTextAlignment(.leading)
+            .frame(width: min(240, ceil(natural) + 2), alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 10).padding(.vertical, 7)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color(white: 0.11).opacity(0.96))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(.white.opacity(0.14), lineWidth: 0.75)
+            )
+            .fixedSize()
+            .environment(\.colorScheme, .dark)
+    }
+}
+
+struct TipModifier: ViewModifier {
+    let text: String
+    @State private var id = UUID()
+    @State private var pending: DispatchWorkItem?
+
+    func body(content: Content) -> some View {
+        content
+            .onHover { inside in
+                pending?.cancel()
+                if inside {
+                    let work = DispatchWorkItem { [id, text] in TooltipController.shared.show(text, owner: id) }
+                    pending = work
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.55, execute: work)
+                } else {
+                    TooltipController.shared.hide(owner: id)
+                }
+            }
+            .onDisappear {
+                pending?.cancel()
+                TooltipController.shared.hide(owner: id)
+            }
+    }
+}
+
+extension View {
+    /// A hover tooltip that works in the widget's non-activating window.
+    func tip(_ text: String) -> some View { modifier(TipModifier(text: text)) }
+}
+
 // MARK: - Root
 
 struct WidgetView: View {
@@ -121,7 +233,8 @@ struct CollapsedBar: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help("Go to \(ding.isIdentified ? ding.appName : "it")")
+                    .tip(ding.isIdentified ? "Latest ding: \(ding.appName). Click to open \(ding.site ?? "it")."
+                                           : "Latest ding: a sound macOS played for a notification. It gets matched to an app once the notification shows up.")
 
                     Text(shortRelative(ding.date, now: context.date))
                         .font(Theme.rounded(11, .medium).monospacedDigit())
@@ -130,6 +243,7 @@ struct CollapsedBar: View {
                     if store.silent { SilentToggle(store: store) }
                 } else {
                     BrandMark(size: 36, ringing: store.lastHeardID)
+                        .tip("Ding Detective is listening. The next ding shows up here. Right-click for options.")
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Ding Detective").font(Theme.rounded(13.5, .semibold)).foregroundStyle(.white)
                         LiveLabel(text: store.silent ? "Silent · still logging" : "Listening")
@@ -137,7 +251,7 @@ struct CollapsedBar: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     if store.silent { SilentToggle(store: store) }
                 }
-                CircleButton(symbol: "chevron.down", help: "Expand") { store.collapsed = false }
+                CircleButton(symbol: "chevron.down", help: "Expand to the full widget: feed, per-app counts and ignored apps") { store.collapsed = false }
             }
             .padding(.leading, 8)
             .padding(.trailing, 12)
@@ -157,7 +271,17 @@ struct ExpandedWidget: View {
     @State private var glow = 0.0
     @Namespace private var tabs
 
-    enum Tab: String, CaseIterable { case feed = "Feed", catalogue = "By app" }
+    enum Tab: String, CaseIterable {
+        case feed = "Feed", catalogue = "By app", ignored = "Ignored"
+
+        var explanation: String {
+            switch self {
+            case .feed: return "Every ding, newest first. Click one to jump to where it came from."
+            case .catalogue: return "How often each app dings, with a bar chart of the last 24 hours. Click an app to see only its dings."
+            case .ignored: return "Apps Ding Detective skips completely. Add more, or start tracking one again."
+            }
+        }
+    }
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
@@ -169,6 +293,7 @@ struct ExpandedWidget: View {
                     switch tab {
                     case .feed: FeedView(store: store, now: context.date)
                     case .catalogue: CatalogueView(store: store, now: context.date) { tab = .feed }
+                    case .ignored: IgnoredView(store: store)
                     }
                 }
                 .frame(maxHeight: .infinity)
@@ -183,15 +308,19 @@ struct ExpandedWidget: View {
     private func header(now: Date) -> some View {
         HStack(spacing: 10) {
             BrandMark(size: 30, ringing: store.lastHeardID)
+                .tip("Ding Detective tells you which app or website made each notification sound. Right-click anywhere on the widget for more options.")
             VStack(alignment: .leading, spacing: 1) {
                 Text("Ding Detective").font(Theme.rounded(14.5, .semibold)).foregroundStyle(.white)
                 let today = store.dings.filter { $0.heard && Calendar.current.isDateInToday($0.date) }.count
                 let state = store.silent ? "Silent" : "Listening"
                 LiveLabel(text: today == 0 ? state : "\(state) · \(today) today")
+                    .tip(store.silent
+                         ? "Silent mode is on: dings are muted as they play, but still caught and logged here."
+                         : "Listening for dings. The count is how many sounds were caught today.")
             }
             Spacer()
             SilentToggle(store: store)
-            CircleButton(symbol: "chevron.up", help: "Collapse to a bar") { store.collapsed = true }
+            CircleButton(symbol: "chevron.up", help: "Collapse to a slim bar that shows just the latest ding") { store.collapsed = true }
         }
     }
 
@@ -205,7 +334,7 @@ struct ExpandedWidget: View {
                         Text(item.rawValue)
                             .font(Theme.rounded(12, .semibold))
                             .foregroundStyle(.white.opacity(tab == item ? 1 : 0.5))
-                            .padding(.horizontal, 14).padding(.vertical, 6)
+                            .padding(.horizontal, 12).padding(.vertical, 6)
                             .background {
                                 if tab == item {
                                     Capsule().fill(.white.opacity(0.14))
@@ -215,6 +344,7 @@ struct ExpandedWidget: View {
                             .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
+                    .tip(item.explanation)
                 }
             }
             .padding(3)
@@ -226,6 +356,9 @@ struct ExpandedWidget: View {
                 Chip(title: "Sounds only", symbol: "waveform", on: store.soundsOnly) {
                     withAnimation(.easeInOut(duration: 0.2)) { store.soundsOnly.toggle() }
                 }
+                .tip(store.soundsOnly
+                     ? "Showing only dings that made a sound. Click to also show silent notifications."
+                     : "Hide notifications that arrived silently and show only the ones that made a sound.")
             }
         }
     }
@@ -292,6 +425,10 @@ struct HeroCard: View {
                 .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
             }
             .buttonStyle(.plain)
+            .tip(ding.isIdentified
+                 ? (store.canOpenSite(ding) ? "The most recent ding came from \(ding.site ?? "this site") in \(ding.appName). Click to open it."
+                                            : "The most recent ding came from \(ding.appName). Click to open it.")
+                 : "macOS played this sound for a notification; it gets matched to the app once the notification shows up.")
             .onHover { hover = $0 }
             .animation(.easeOut(duration: 0.15), value: hover)
         } else {
@@ -324,6 +461,7 @@ struct FeedView: View {
                 HStack {
                     Chip(title: store.dings.first { $0.bundleID == filter }?.appName ?? filter,
                          symbol: "xmark", on: true) { store.appFilter = nil }
+                        .tip("Showing only this app's dings. Click to show every app again.")
                     Spacer()
                 }
             }
@@ -397,11 +535,15 @@ struct DingRow: View {
             Spacer(minLength: 4)
             if hover {
                 HStack(spacing: 4) {
-                    CircleButton(symbol: "arrow.up.right", help: "Go to it") { store.open(ding) }
-                    CircleButton(symbol: "bell.slash", help: "Notification settings for this app") {
+                    CircleButton(symbol: "arrow.up.right", help: "Open \(ding.site ?? (ding.isIdentified ? ding.appName : "it"))") { store.open(ding) }
+                    CircleButton(symbol: "bell.slash", help: "Open macOS notification settings for \(ding.appName), to turn its sounds or banners off at the source") {
                         Permissions.openNotificationSettings(for: ding.bundleID)
                     }
-                    CircleButton(symbol: "eye.slash", help: "Stop tracking this app") { store.ignore(ding.bundleID) }
+                    if ding.isIdentified {
+                        CircleButton(symbol: "eye.slash", help: "Ignore \(ding.appName): stop logging its dings") {
+                            store.ignore(ding.bundleID)
+                        }
+                    }
                 }
                 .transition(.opacity)
             } else {
@@ -410,11 +552,11 @@ struct DingRow: View {
                         Image(systemName: "speaker.slash.fill")
                             .font(.system(size: 9, weight: .bold))
                             .foregroundStyle(Theme.accent.opacity(0.8))
-                            .help("Muted by silent mode")
+                            .tip("Muted by silent mode")
                     } else if ding.heard {
                         Circle().fill(Theme.accent).frame(width: 6, height: 6)
                             .shadow(color: Theme.accent.opacity(0.8), radius: 3)
-                            .help("Made a sound")
+                            .tip("Made a sound")
                     }
                     Text(shortRelative(ding.date, now: now))
                         .font(Theme.rounded(11, .medium).monospacedDigit())
@@ -431,11 +573,12 @@ struct DingRow: View {
         .onHover { hover = $0 }
         .animation(.easeOut(duration: 0.12), value: hover)
         .onTapGesture { store.open(ding) }
-        .help(tooltip)
+        .tip(tooltip)
     }
 
     private var tooltip: String {
-        var lines = [ding.date.formatted(date: .abbreviated, time: .standard)]
+        var lines = [ding.date.formatted(date: .abbreviated, time: .standard)
+                     + (ding.isIdentified ? " · click to open \(ding.site ?? ding.appName)" : "")]
         if let t = ding.title { lines.append(t) }
         if let s = ding.subtitle { lines.append(s) }
         if let b = ding.body { lines.append(b) }
@@ -492,13 +635,13 @@ struct CatalogueRow: View {
             Spacer(minLength: 4)
             if hover {
                 HStack(spacing: 4) {
-                    CircleButton(symbol: "arrow.up.right", help: "Open app") {
+                    CircleButton(symbol: "arrow.up.right", help: "Open \(stat.name)") {
                         if let path = stat.path { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
                     }
-                    CircleButton(symbol: "bell.slash", help: "Notification settings for this app") {
+                    CircleButton(symbol: "bell.slash", help: "Open macOS notification settings for \(stat.name), to turn its sounds or banners off at the source") {
                         Permissions.openNotificationSettings(for: stat.bundleID)
                     }
-                    CircleButton(symbol: "eye.slash", help: "Stop tracking this app") { store.ignore(stat.bundleID) }
+                    CircleButton(symbol: "eye.slash", help: "Ignore \(stat.name): stop logging its dings") { store.ignore(stat.bundleID) }
                 }
                 .transition(.opacity)
             } else {
@@ -511,7 +654,7 @@ struct CatalogueRow: View {
         .onHover { hover = $0 }
         .animation(.easeOut(duration: 0.12), value: hover)
         .onTapGesture(perform: select)
-        .help("Show only \(stat.name) · last dinged \(relative(stat.last, now: now))")
+        .tip("Show only \(stat.name) · last dinged \(relative(stat.last, now: now))")
     }
 }
 
@@ -532,7 +675,131 @@ struct Sparkbars: View {
         .background(alignment: .bottom) {
             Capsule().fill(.white.opacity(0.1)).frame(height: 1)
         }
-        .help("Last 24 hours")
+        .tip("Last 24 hours")
+    }
+}
+
+// MARK: - Ignored apps
+
+/// Apps whose dings Ding Detective skips entirely: not logged, not listened to, not muted.
+struct IgnoredView: View {
+    @ObservedObject var store: DingStore
+
+    private var ignoredApps: [AppInfo] {
+        store.ignored
+            .filter { $0 != "com.cheapassjimmy.dingdetective" }
+            .map { AppResolver.shared.app(forBundleID: $0) }
+            // Built-in defaults for apps that aren't installed are just noise here.
+            .filter { $0.path != nil || !DingStore.defaultIgnored.contains($0.bundleID) }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    /// The noisiest apps still being tracked, as one-click candidates.
+    private var suggestions: [AppStat] {
+        Array(store.stats.filter { $0.total >= 3 }.prefix(3))
+    }
+
+    var body: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 2) {
+                Button(action: pickApps) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(Theme.onAccent)
+                            .frame(width: 30, height: 30)
+                            .background(Circle().fill(Theme.brand))
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Ignore an app…").font(Theme.rounded(12.5, .semibold)).foregroundStyle(.white)
+                            Text("Pick any installed app, even one that hasn't dinged yet")
+                                .font(.system(size: 11)).foregroundStyle(.white.opacity(0.45)).lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.vertical, 7).padding(.horizontal, 8)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .tip("Choose apps from your Applications folder. Their dings won't be logged, listened to, or muted.")
+
+                if !suggestions.isEmpty {
+                    sectionTitle("Noisiest right now")
+                    ForEach(suggestions) { stat in
+                        IgnoredRow(name: stat.name, detail: "\(stat.today) today · \(stat.total) total",
+                                   bundleID: stat.bundleID, path: stat.path,
+                                   symbol: "eye.slash", help: "Ignore \(stat.name): stop logging its dings") {
+                            withAnimation(.easeOut(duration: 0.2)) { store.ignore(stat.bundleID) }
+                        }
+                    }
+                }
+
+                sectionTitle("Ignored")
+                if ignoredApps.isEmpty {
+                    Text("Nothing ignored. Every app's dings are tracked.")
+                        .font(.system(size: 11.5)).foregroundStyle(.white.opacity(0.45))
+                        .padding(.horizontal, 8).padding(.vertical, 6)
+                }
+                ForEach(ignoredApps, id: \.bundleID) { app in
+                    IgnoredRow(name: app.name,
+                               detail: DingStore.defaultIgnored.contains(app.bundleID) ? "Ignored by default (media & calls)" : "Ignored",
+                               bundleID: app.bundleID, path: app.path,
+                               symbol: "eye", help: "Track \(app.name) again: its dings will be logged from now on") {
+                        withAnimation(.easeOut(duration: 0.2)) { _ = store.ignored.remove(app.bundleID) }
+                    }
+                }
+            }
+        }
+    }
+
+    private func sectionTitle(_ title: String) -> some View {
+        Text(title.uppercased())
+            .font(Theme.rounded(9.5, .bold)).tracking(0.8)
+            .foregroundStyle(.white.opacity(0.38))
+            .padding(.horizontal, 8).padding(.top, 12).padding(.bottom, 2)
+    }
+
+    private func pickApps() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.application]
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        panel.prompt = "Ignore"
+        panel.message = "Choose apps whose dings Ding Detective should ignore"
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK else { return }
+        for url in panel.urls {
+            if let id = Bundle(url: url)?.bundleIdentifier { store.ignore(id) }
+        }
+    }
+}
+
+struct IgnoredRow: View {
+    let name: String
+    let detail: String
+    let bundleID: String
+    let path: String?
+    let symbol: String
+    let help: String
+    let action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        HStack(spacing: 11) {
+            Image(nsImage: AppResolver.shared.icon(for: bundleID, path: path))
+                .resizable().frame(width: 30, height: 30)
+                .opacity(symbol == "eye" ? 0.6 : 1)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(name).font(Theme.rounded(12.5, .semibold)).foregroundStyle(.white).lineLimit(1)
+                Text(detail).font(.system(size: 11)).foregroundStyle(.white.opacity(0.45)).lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            CircleButton(symbol: symbol, help: help, action: action)
+        }
+        .padding(.vertical, 7).padding(.horizontal, 8)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.white.opacity(hover ? 0.07 : 0)))
+        .onHover { hover = $0 }
+        .animation(.easeOut(duration: 0.12), value: hover)
     }
 }
 
@@ -565,6 +832,9 @@ struct PermissionCallout: View {
                     .background(Capsule().fill(Theme.brand))
             }
             .buttonStyle(.plain)
+            .tip(action == "Enable"
+                 ? "Asks macOS for System Audio Recording, so Ding Detective can hear (and in silent mode, mute) notification banner sounds. It never uses the microphone."
+                 : "Opens Privacy & Security → Full Disk Access. Add Ding Detective there so it can read what each notification said.")
         }
         .padding(10)
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.accent.opacity(0.12)))
@@ -673,7 +943,7 @@ struct SilentToggle: View {
         }
         .buttonStyle(.plain)
         .onHover { hover = $0 }
-        .help(store.silent ? "Silent mode is on: dings are muted but still logged. Click to turn it off."
+        .tip(store.silent ? "Silent mode is on: dings are muted but still logged. Click to turn it off."
                            : "Silent mode: mute dings but keep logging them")
     }
 }
@@ -697,7 +967,7 @@ struct CircleButton: View {
         .buttonStyle(.plain)
         .onHover { hover = $0 }
         .animation(.easeOut(duration: 0.12), value: hover)
-        .help(help)
+        .tip(help)
     }
 }
 

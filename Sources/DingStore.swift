@@ -173,6 +173,17 @@ final class DingStore: ObservableObject {
         let app = AppResolver.shared.app(forBundleID: note.bundleID)
         let site = Self.site(in: note)
 
+        if ignored.contains(app.bundleID) {
+            // The banner's sound was logged as an unattributed system sound a moment ago;
+            // now that we know it was an ignored app's, drop it.
+            dings.removeAll { candidate in
+                candidate.bundleID == nil && candidate.viaSystem && candidate.notificationRec == nil
+                    && abs(candidate.date.timeIntervalSince(note.date)) < correlationWindow
+            }
+            scheduleSave()
+            return
+        }
+
         // Attach to a sound heard around the same time, from this app or from the system.
         if let index = dings.firstIndex(where: { candidate in
             candidate.heard && candidate.notificationRec == nil
