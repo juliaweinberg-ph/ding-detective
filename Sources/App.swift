@@ -20,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let store = DingStore()
     private lazy var audio = AudioWatcher(store: store)
     private lazy var notifications = NotificationWatcher(store: store)
+    private lazy var triager = Triager(store: store)
     private var statusItem: NSStatusItem!
     private var panel: NSPanel!
     private var collapseObserver: AnyCancellable?
@@ -35,6 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        resetDebugLog()
         setUpStatusItem()
         setUpPanel()
         store.onHeard = { [weak self] ding in self?.flashStatusItem(ding) }
@@ -46,6 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.async { self?.resetStatusItem() }
         }
         notifications.start()
+        triager.start()
         checkAudioPermission(promptIfUndetermined: true)
         permissionTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.checkAudioPermission(promptIfUndetermined: false) }

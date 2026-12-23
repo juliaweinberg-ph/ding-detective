@@ -240,6 +240,12 @@ struct CollapsedBar: View {
                         .font(Theme.rounded(11, .medium).monospacedDigit())
                         .foregroundStyle(.white.opacity(0.45))
                         .fixedSize()
+                    let urgent = store.needs.filter { $0.ding.triage == .now }.count
+                    if urgent > 0 {
+                        Button { store.tab = .needs; store.collapsed = false } label: { CountBadge(count: urgent) }
+                            .buttonStyle(.plain)
+                            .tip("\(urgent) \(urgent == 1 ? "thing needs" : "things need") you now. Click to see.")
+                    }
                     if store.silent { SilentToggle(store: store) }
                 } else {
                     BrandMark(size: 36, ringing: store.lastHeardID)
@@ -267,32 +273,21 @@ struct CollapsedBar: View {
 struct ExpandedWidget: View {
     @ObservedObject var store: DingStore
     var requestAudio: () -> Void
-    @State private var tab: Tab = .feed
     @State private var glow = 0.0
     @Namespace private var tabs
-
-    enum Tab: String, CaseIterable {
-        case feed = "Feed", catalogue = "By app", ignored = "Ignored"
-
-        var explanation: String {
-            switch self {
-            case .feed: return "Every ding, newest first. Click one to jump to where it came from."
-            case .catalogue: return "How often each app dings, with a bar chart of the last 24 hours. Click an app to see only its dings."
-            case .ignored: return "Apps Ding Detective skips completely. Add more, or start tracking one again."
-            }
-        }
-    }
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             VStack(spacing: 14) {
                 header(now: context.date)
-                HeroCard(store: store, now: context.date)
+                // Needs you opens with its own summary instead.
+                if store.tab != .needs { HeroCard(store: store, now: context.date) }
                 tabBar
                 Group {
-                    switch tab {
+                    switch store.tab {
+                    case .needs: NeedsView(store: store, now: context.date)
                     case .feed: FeedView(store: store, now: context.date)
-                    case .catalogue: CatalogueView(store: store, now: context.date) { tab = .feed }
+                    case .catalogue: CatalogueView(store: store, now: context.date) { store.tab = .feed }
                     case .ignored: IgnoredView(store: store)
                     }
                 }
@@ -325,43 +320,193 @@ struct ExpandedWidget: View {
     }
 
     private var tabBar: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 2) {
-                ForEach(Tab.allCases, id: \.self) { item in
-                    Button {
-                        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { tab = item }
-                    } label: {
-                        Text(item.rawValue)
-                            .font(Theme.rounded(12, .semibold))
-                            .foregroundStyle(.white.opacity(tab == item ? 1 : 0.5))
-                            .padding(.horizontal, 12).padding(.vertical, 6)
-                            .background {
-                                if tab == item {
-                                    Capsule().fill(.white.opacity(0.14))
-                                        .matchedGeometryEffect(id: "tab", in: tabs)
-                                }
-                            }
-                            .contentShape(Capsule())
+        let needs = store.needs.count
+        return HStack(spacing: 2) {
+            ForEach(WidgetTab.allCases, id: \.self) { item in
+                Button {
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { store.tab = item }
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(item.rawValue).fixedSize()
+                        if item == .needs && needs > 0 { CountBadge(count: needs) }
                     }
-                    .buttonStyle(.plain)
-                    .tip(item.explanation)
+                    .font(Theme.rounded(12, .semibold))
+                    .foregroundStyle(.white.opacity(store.tab == item ? 1 : 0.5))
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .background {
+                        if store.tab == item {
+                            Capsule().fill(.white.opacity(0.14))
+                                .matchedGeometryEffect(id: "tab", in: tabs)
+                        }
+                    }
+                    .contentShape(Capsule())
                 }
+                .buttonStyle(.plain)
+                .tip(item.explanation)
+                if item != WidgetTab.allCases.last { Spacer(minLength: 0) }
             }
-            .padding(3)
-            .background(Capsule().fill(.white.opacity(0.06)))
+        }
+        .padding(3)
+        .background(Capsule().fill(.white.opacity(0.06)))
+    }
+}
 
-            Spacer()
+enum WidgetTab: String, CaseIterable {
+    case needs = "Needs you", feed = "Feed", catalogue = "By app", ignored = "Ignored"
 
-            if tab == .feed {
-                Chip(title: "Sounds only", symbol: "waveform", on: store.soundsOnly) {
-                    withAnimation(.easeInOut(duration: 0.2)) { store.soundsOnly.toggle() }
+    var explanation: String {
+        switch self {
+        case .needs: return "Notifications from the last 24 hours that look like they need you, sorted on this Mac. Nothing is sent anywhere."
+        case .feed: return "Every ding, newest first. Click one to jump to where it came from."
+        case .catalogue: return "How often each app dings, with a bar chart of the last 24 hours. Click an app to see only its dings."
+        case .ignored: return "Apps Ding Detective skips completely. Add more, or start tracking one again."
+        }
+    }
+}
+
+struct CountBadge: View {
+    let count: Int
+    var body: some View {
+        Text("\(count)")
+            .font(Theme.rounded(10, .bold).monospacedDigit())
+            .foregroundStyle(Theme.onAccent)
+            .padding(.horizontal, 5).padding(.vertical, 1)
+            .background(Capsule().fill(Theme.brand))
+            .fixedSize()
+    }
+}
+
+// MARK: - Needs you
+
+struct NeedsView: View {
+    @ObservedObject var store: DingStore
+    let now: Date
+
+    var body: some View {
+        let items = store.needs
+        if items.isEmpty {
+            VStack(spacing: 8) {
+                Image(systemName: "checkmark.circle").font(.system(size: 26)).foregroundStyle(Theme.accent)
+                Text("Nothing needs you").font(Theme.rounded(14, .semibold)).foregroundStyle(.white)
+                Text("Sounds without any text can't be sorted. They're in the Feed.")
+                    .font(.system(size: 11.5)).foregroundStyle(.white.opacity(0.5))
+                    .multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 2) {
+                    if let summary = store.needsSummary {
+                        Text(summary)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(.white.opacity(0.88))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.accent.opacity(0.1)))
+                            .tip("Written on this Mac from the items below. It can get details wrong, so check the item itself.")
+                            .padding(.bottom, 8)
+                    }
+                    section("Now", items.filter { $0.ding.triage == .now })
+                    section("Later", items.filter { $0.ding.triage != .now })
+                    if !OnDeviceModel.isAvailable {
+                        Text("Turn on Apple Intelligence in System Settings for better sorting.")
+                            .font(.system(size: 11)).foregroundStyle(.white.opacity(0.45))
+                            .padding(8)
+                    }
                 }
-                .tip(store.soundsOnly
-                     ? "Showing only dings that made a sound. Click to also show silent notifications."
-                     : "Hide notifications that arrived silently and show only the ones that made a sound.")
             }
         }
     }
+
+    @ViewBuilder
+    private func section(_ title: String, _ items: [NeedsItem]) -> some View {
+        if !items.isEmpty {
+            Text(title.uppercased())
+                .font(Theme.rounded(9.5, .bold)).tracking(0.8)
+                .foregroundStyle(title == "Now" ? Theme.accent : .white.opacity(0.38))
+                .padding(.horizontal, 8).padding(.top, 6).padding(.bottom, 2)
+            ForEach(items) { NeedsRow(store: store, item: $0, now: now) }
+        }
+    }
+}
+
+struct NeedsRow: View {
+    @ObservedObject var store: DingStore
+    let item: NeedsItem
+    let now: Date
+    @State private var hover = false
+
+    private var ding: Ding { item.ding }
+    private var isNow: Bool { ding.triage == .now }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 11) {
+            AppIcon(ding: ding, size: 30)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(ding.title ?? ding.appName)
+                        .font(Theme.rounded(12.5, .semibold)).foregroundStyle(.white).lineLimit(1)
+                    if item.ids.count > 1 {
+                        Text("\(item.ids.count)").font(Theme.rounded(10.5, .bold)).foregroundStyle(.white.opacity(0.45))
+                            .tip("\(item.ids.count) notifications in this conversation")
+                    }
+                    Spacer(minLength: 4)
+                    if !hover {
+                        Text(shortRelative(ding.date, now: now))
+                            .font(Theme.rounded(11, .medium).monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.4))
+                    }
+                }
+                Text([ding.subtitle, ding.body].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                    .font(.system(size: 11.5)).foregroundStyle(.white.opacity(0.62)).lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.vertical, 7).padding(.horizontal, 8)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.white.opacity(hover ? 0.07 : 0)))
+        .contentShape(Rectangle())
+        .onTapGesture { store.open(ding) }
+        .tip(openHint)
+        .overlay(alignment: .topTrailing) {
+            if hover {
+                HStack(spacing: 4) {
+                    CircleButton(symbol: "checkmark", help: "Done: take it off this list") { act { store.markDone(item.ids) } }
+                    CircleButton(symbol: isNow ? "arrow.down" : "arrow.up",
+                                 help: isNow ? "This can wait: move to Later, and sort similar ones that way"
+                                             : "This is urgent: move to Now, and sort similar ones that way") {
+                        act { store.correct(item.ids, to: isNow ? .later : .now) }
+                    }
+                    CircleButton(symbol: "xmark", help: "Doesn't need me: remove it, and sort similar ones that way") {
+                        act { store.correct(item.ids, to: .ignore) }
+                    }
+                }
+                .padding(4)
+                .background(Capsule().fill(Color(white: 0.2)))
+                .padding(4)
+            }
+        }
+        .onHover { hover = $0 }
+        .animation(.easeOut(duration: 0.12), value: hover)
+    }
+
+    private var openHint: String {
+        let why = ding.triageReason.flatMap { $0.isEmpty ? nil : " Sorted here because: \($0.lowercased())." } ?? ""
+        return openDescription(ding) + why
+    }
+
+    private func act(_ change: () -> Void) {
+        withAnimation(.easeOut(duration: 0.2)) { change() }
+    }
+}
+
+/// What clicking a ding will do, in a sentence.
+func openDescription(_ ding: Ding) -> String {
+    if ding.link != nil {
+        if ding.site == "mail.superhuman.com" { return "Click to find this email in Superhuman." }
+        return "Click to open this conversation in \(ding.appName)."
+    }
+    return ding.isIdentified ? "Click to open \(ding.site ?? ding.appName)." : "macOS played this sound for a notification."
 }
 
 // MARK: - Hero
@@ -457,13 +602,19 @@ struct FeedView: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            if let filter = store.appFilter {
-                HStack {
+            HStack {
+                if let filter = store.appFilter {
                     Chip(title: store.dings.first { $0.bundleID == filter }?.appName ?? filter,
                          symbol: "xmark", on: true) { store.appFilter = nil }
                         .tip("Showing only this app's dings. Click to show every app again.")
-                    Spacer()
                 }
+                Spacer()
+                Chip(title: "Sounds only", symbol: "waveform", on: store.soundsOnly) {
+                    withAnimation(.easeInOut(duration: 0.2)) { store.soundsOnly.toggle() }
+                }
+                .tip(store.soundsOnly
+                     ? "Showing only dings that made a sound. Click to also show silent notifications."
+                     : "Hide notifications that arrived silently and show only the ones that made a sound.")
             }
             let dings = Array(store.visibleDings.prefix(300))
             if dings.isEmpty {
@@ -535,7 +686,12 @@ struct DingRow: View {
             Spacer(minLength: 4)
             if hover {
                 HStack(spacing: 4) {
-                    CircleButton(symbol: "arrow.up.right", help: "Open \(ding.site ?? (ding.isIdentified ? ding.appName : "it"))") { store.open(ding) }
+                    if ding.summary != nil, ding.notificationRec != nil {
+                        CircleButton(symbol: "flag", help: "This needs me: add it to Needs you, and sort similar ones that way") {
+                            store.correct([ding.id], to: .now)
+                        }
+                    }
+                    CircleButton(symbol: "arrow.up.right", help: openDescription(ding)) { store.open(ding) }
                     CircleButton(symbol: "bell.slash", help: "Open macOS notification settings for \(ding.appName), to turn its sounds or banners off at the source") {
                         Permissions.openNotificationSettings(for: ding.bundleID)
                     }
@@ -577,8 +733,7 @@ struct DingRow: View {
     }
 
     private var tooltip: String {
-        var lines = [ding.date.formatted(date: .abbreviated, time: .standard)
-                     + (ding.isIdentified ? " · click to open \(ding.site ?? ding.appName)" : "")]
+        var lines = [ding.date.formatted(date: .abbreviated, time: .standard), openDescription(ding)]
         if let t = ding.title { lines.append(t) }
         if let s = ding.subtitle { lines.append(s) }
         if let b = ding.body { lines.append(b) }

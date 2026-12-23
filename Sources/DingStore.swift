@@ -19,6 +19,15 @@ struct Ding: Codable, Identifiable, Equatable {
     var body: String?
     var site: String?
     var notificationRec: Int64?
+    /// Opens the exact message or conversation, when the notification said which one.
+    var link: URL?
+    var thread: String?
+    var isDirectMessage: Bool?
+    var triage: Triage?
+    var triageReason: String?
+    var triageSource: TriageSource?
+    /// Handled: no longer listed under Needs you.
+    var done: Bool?
 
     var isIdentified: Bool { bundleID != nil }
 
@@ -26,6 +35,34 @@ struct Ding: Codable, Identifiable, Equatable {
         let parts = [title, body].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         return parts.isEmpty ? nil : parts.joined(separator: " — ")
     }
+
+    mutating func attach(_ origin: NotificationOrigin?) {
+        site = origin?.site
+        link = origin?.link
+        thread = origin?.thread
+        isDirectMessage = origin?.isDirectMessage
+    }
+}
+
+extension Ding {
+    var triageInput: TriageInput {
+        // Slack writes mentions as @your-name; the sorter knows you as @you.
+        var text = body ?? ""
+        let name = NSFullUserName()
+        for mention in [name, name.split(separator: " ").first.map(String.init) ?? "", NSUserName()] where !mention.isEmpty {
+            text = text.replacingOccurrences(of: "@" + mention, with: "@you", options: .caseInsensitive)
+        }
+        return TriageInput(app: site == "mail.superhuman.com" ? "Superhuman" : appName, title: title ?? "",
+                           subtitle: subtitle ?? "", body: text, isDirectMessage: isDirectMessage ?? false)
+    }
+}
+
+/// One conversation that needs you.
+struct NeedsItem: Identifiable {
+    var id: String { key }
+    let key: String
+    let ding: Ding
+    let ids: [UUID]
 }
 
 struct IncomingNotification {
@@ -35,6 +72,7 @@ struct IncomingNotification {
     let title: String?
     let subtitle: String?
     let body: String?
+    var origin: NotificationOrigin?
 }
 
 struct AppStat: Identifiable {
@@ -59,6 +97,9 @@ final class DingStore: ObservableObject {
         didSet { UserDefaults.standard.set(soundsOnly, forKey: "soundsOnly") }
     }
     @Published var appFilter: String?
+    @Published var tab: WidgetTab = .needs
+    /// What the Needs you list adds up to, in a sentence or two.
+    @Published var needsSummary: String?
     /// Silent mode: dings are muted as they play but still logged.
     @Published var silent: Bool {
         didSet { UserDefaults.standard.set(silent, forKey: "silent") }
@@ -73,6 +114,8 @@ final class DingStore: ObservableObject {
     @Published private(set) var lastHeardID: UUID?
 
     var onHeard: ((Ding) -> Void)?
+    /// A notification with text was logged, so there may be something to triage.
+    var onNotification: (() -> Void)?
 
     static let defaultIgnored: Set<String> = [
         "com.apple.Music", "com.spotify.client", "com.apple.QuickTimePlayerX", "com.apple.TV",
@@ -169,9 +212,15 @@ final class DingStore: ObservableObject {
     }
 
     func recordNotification(_ note: IncomingNotification, announceIfMatched: Bool = true) {
-        guard !dings.contains(where: { $0.notificationRec == note.rec }) else { return }
+        if let known = dings.firstIndex(where: { $0.notificationRec == note.rec }) {
+            // Logged by an older version that didn't capture links.
+            if dings[known].link == nil, note.origin?.link != nil {
+                dings[known].attach(note.origin)
+                scheduleSave()
+            }
+            return
+        }
         let app = AppResolver.shared.app(forBundleID: note.bundleID)
-        let site = Self.site(in: note)
 
         if ignored.contains(app.bundleID) {
             // The banner's sound was logged as an unattributed system sound a moment ago;
@@ -196,16 +245,20 @@ final class DingStore: ObservableObject {
             dings[index].title = note.title
             dings[index].subtitle = note.subtitle
             dings[index].body = note.body
-            dings[index].site = site
+            dings[index].attach(note.origin)
             dings[index].notificationRec = note.rec
             if announceIfMatched { announce(dings[index]) }
             scheduleSave()
+            onNotification?()
             return
         }
 
-        insert(Ding(date: note.date, bundleID: app.bundleID, appName: app.name, appPath: app.path,
-                    heard: false, title: note.title, subtitle: note.subtitle, body: note.body,
-                    site: site, notificationRec: note.rec))
+        var ding = Ding(date: note.date, bundleID: app.bundleID, appName: app.name, appPath: app.path,
+                        heard: false, title: note.title, subtitle: note.subtitle, body: note.body,
+                        notificationRec: note.rec)
+        ding.attach(note.origin)
+        insert(ding)
+        onNotification?()
     }
 
     func updateDuration(_ id: UUID, _ duration: Double) {
@@ -241,6 +294,65 @@ final class DingStore: ObservableObject {
         scheduleSave()
     }
 
+    // MARK: Triage
+
+    /// How far back Needs you looks.
+    private let triageWindow: TimeInterval = 24 * 3600
+
+    private func isTriageable(_ ding: Ding) -> Bool {
+        ding.notificationRec != nil && ding.summary != nil && !ignored.contains(ding.bundleID ?? "")
+            && Date().timeIntervalSince(ding.date) < triageWindow
+    }
+
+    var nextUntriaged: Ding? { dings.first { $0.triage == nil && isTriageable($0) } }
+
+    func setTriage(_ id: UUID, _ result: TriageResult) {
+        guard let index = dings.firstIndex(where: { $0.id == id }), dings[index].triageSource != .you else { return }
+        dings[index].triage = result.label
+        dings[index].triageReason = result.reason
+        dings[index].triageSource = result.source
+        scheduleSave()
+    }
+
+    /// Your own call on a ding. Also used as an example for sorting similar ones.
+    func correct(_ ids: [UUID], to label: Triage) {
+        for index in dings.indices where ids.contains(dings[index].id) {
+            dings[index].triage = label
+            dings[index].triageReason = nil
+            dings[index].triageSource = .you
+            dings[index].done = nil
+        }
+        scheduleSave()
+    }
+
+    func markDone(_ ids: [UUID]) {
+        for index in dings.indices where ids.contains(dings[index].id) { dings[index].done = true }
+        scheduleSave()
+    }
+
+    /// Most recent corrections, with the ones from the same app first.
+    func corrections(for ding: Ding) -> [(TriageInput, Triage)] {
+        let yours = dings.filter { $0.triageSource == .you && $0.triage != nil }
+        let sorted = yours.filter { $0.bundleID == ding.bundleID } + yours.filter { $0.bundleID != ding.bundleID }
+        return sorted.prefix(6).map { ($0.triageInput, $0.triage!) }
+    }
+
+    /// Open items that need you, one per conversation, most pressing first.
+    var needs: [NeedsItem] {
+        var order: [String] = []
+        var groups: [String: [Ding]] = [:]
+        for ding in dings where ding.done != true && (ding.triage == .now || ding.triage == .later) && isTriageable(ding) {
+            let key = "\(ding.bundleID ?? "")|\(ding.thread ?? ding.title ?? ding.id.uuidString)"
+            if groups[key] == nil { order.append(key) }
+            groups[key, default: []].append(ding)
+        }
+        let items = order.map { key -> NeedsItem in
+            let group = groups[key]!
+            return NeedsItem(key: key, ding: group.first { $0.triage == .now } ?? group[0], ids: group.map(\.id))
+        }
+        return items.filter { $0.ding.triage == .now } + items.filter { $0.ding.triage != .now }
+    }
+
     // MARK: Links
 
     static let browsers = ["com.google.Chrome", "com.brave.Browser", "com.microsoft.edgemac",
@@ -257,6 +369,10 @@ final class DingStore: ObservableObject {
         let appURL = ding.appPath.map { URL(fileURLWithPath: $0) }
             ?? ding.bundleID.flatMap { workspace.urlForApplication(withBundleIdentifier: $0) }
 
+        if let link = ding.link, let appURL {
+            workspace.open([link], withApplicationAt: appURL, configuration: NSWorkspace.OpenConfiguration())
+            return
+        }
         if canOpenSite(ding), let site = ding.site, let url = URL(string: "https://\(site)") {
             if let appURL {
                 workspace.open([url], withApplicationAt: appURL, configuration: NSWorkspace.OpenConfiguration())
@@ -280,7 +396,7 @@ final class DingStore: ObservableObject {
     }
 
     private func announce(_ ding: Ding) {
-        debugLog("DING \(ding.appName) system=\(ding.viaSystem) silenced=\(ding.silenced == true) \(ding.summary ?? "")")
+        debugLog("DING \(ding.appName) system=\(ding.viaSystem) silenced=\(ding.silenced == true) text=\(ding.summary != nil) link=\(ding.link != nil)")
         lastHeardID = ding.id
         onHeard?(ding)
         scheduleSave()
@@ -300,21 +416,5 @@ final class DingStore: ObservableObject {
     private static func sameApp(_ a: String?, _ b: String?) -> Bool {
         guard let a, let b else { return false }
         return a == b || a.hasPrefix(b + ".") || b.hasPrefix(a + ".")
-    }
-
-    private static let domainPattern = try! NSRegularExpression(
-        pattern: #"\b((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,})\b"#, options: [.caseInsensitive])
-
-    /// Browsers put the sending site's origin in the notification subtitle (e.g. "mail.google.com").
-    private static func site(in note: IncomingNotification) -> String? {
-        for text in [note.subtitle, note.title] {
-            guard let text else { continue }
-            let range = NSRange(text.startIndex..., in: text)
-            if let match = domainPattern.firstMatch(in: text, range: range),
-               let r = Range(match.range(at: 1), in: text) {
-                return String(text[r]).lowercased()
-            }
-        }
-        return nil
     }
 }

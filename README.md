@@ -11,7 +11,13 @@ A floating desktop widget + menu bar item that tells you which app (or website) 
 | Non-app audio tap | Sounds macOS plays for notification banners and alerts | System Audio Recording |
 | Notification database | Which app/site sent it and what it said; matched to the sound by time | Full Disk Access |
 
-Clicking a ding opens the app, or for browser notifications, the sending site in that browser. Hover a row to open notification settings for that app or stop tracking it.
+Clicking a ding opens the exact Slack message or Messages conversation, or searches Superhuman for the email's subject. Anything else opens the app, or the sending site in the browser that showed it. Hover a row to open notification settings for that app or stop tracking it.
+
+## Needs you
+
+Notifications from the last 24 hours are sorted into Now, Later, or not needed, with a short summary on top. Simple rules catch the obvious ones and Apple's on-device model handles the rest, so nothing leaves the Mac. The model needs macOS 26 with Apple Intelligence on; without it only the rules run and everything else lands under Later.
+
+It leans toward flagging too much. Use the arrow and x buttons on a row (or the flag in the Feed) to correct it; recent corrections are used as examples for similar notifications. Sounds with no text, like most Chrome tab sounds, can't be sorted.
 
 ## Build
 

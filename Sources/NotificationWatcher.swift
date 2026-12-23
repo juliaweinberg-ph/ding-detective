@@ -118,7 +118,8 @@ final class NotificationWatcher {
                 date: delivered > 0 ? min(Date(timeIntervalSinceReferenceDate: delivered), Date()) : Date(),
                 title: request["titl"] as? String,
                 subtitle: request["subt"] as? String,
-                body: request["body"] as? String))
+                body: request["body"] as? String,
+                origin: NotificationOrigin(bundleID: identifier, request: request)))
         }
         return results
     }
