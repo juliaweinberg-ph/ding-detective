@@ -98,8 +98,8 @@ final class DingStore: ObservableObject {
     }
     @Published var appFilter: String?
     @Published var tab: WidgetTab = .needs
-    /// What the Needs you list adds up to, in a sentence or two.
-    @Published var needsSummary: String?
+    /// One-line asks by conversation, each tied to the exact notifications it was written from.
+    @Published private var asks: [String: (ids: [UUID], text: String?)] = [:]
     /// Silent mode: dings are muted as they play but still logged.
     @Published var silent: Bool {
         didSet { UserDefaults.standard.set(silent, forKey: "silent") }
@@ -114,8 +114,8 @@ final class DingStore: ObservableObject {
     @Published private(set) var lastHeardID: UUID?
 
     var onHeard: ((Ding) -> Void)?
-    /// A notification with text was logged, so there may be something to triage.
-    var onNotification: (() -> Void)?
+    /// Something was logged or re-sorted, so there may be triage work to do.
+    var onNeedsWork: (() -> Void)?
 
     static let defaultIgnored: Set<String> = [
         "com.apple.Music", "com.spotify.client", "com.apple.QuickTimePlayerX", "com.apple.TV",
@@ -249,7 +249,7 @@ final class DingStore: ObservableObject {
             dings[index].notificationRec = note.rec
             if announceIfMatched { announce(dings[index]) }
             scheduleSave()
-            onNotification?()
+            onNeedsWork?()
             return
         }
 
@@ -258,7 +258,7 @@ final class DingStore: ObservableObject {
                         notificationRec: note.rec)
         ding.attach(note.origin)
         insert(ding)
-        onNotification?()
+        onNeedsWork?()
     }
 
     func updateDuration(_ id: UUID, _ duration: Double) {
@@ -323,6 +323,29 @@ final class DingStore: ObservableObject {
             dings[index].done = nil
         }
         scheduleSave()
+        onNeedsWork?()
+    }
+
+    /// nil once the conversation changes, so an ask never outlives what it was about.
+    func ask(for item: NeedsItem) -> String? {
+        guard let ask = asks[item.key], ask.ids == item.ids else { return nil }
+        return ask.text
+    }
+
+    var nextWithoutAsk: NeedsItem? { needs.first { asks[$0.key]?.ids != $0.ids } }
+
+    func setAsk(_ item: NeedsItem, _ text: String?) {
+        asks[item.key] = (item.ids, text)
+        let open = Set(needs.map(\.key))
+        asks = asks.filter { open.contains($0.key) }
+    }
+
+    /// The conversation's recent messages as one, oldest first.
+    func conversation(_ item: NeedsItem) -> TriageInput {
+        let recent = dings.filter { item.ids.contains($0.id) }.prefix(4).reversed().map(\.triageInput)
+        let main = item.ding.triageInput
+        return TriageInput(app: main.app, title: main.title, subtitle: main.subtitle,
+                           body: recent.map(\.body).joined(separator: " / "), isDirectMessage: main.isDirectMessage)
     }
 
     func markDone(_ ids: [UUID]) {

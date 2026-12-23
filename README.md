@@ -15,7 +15,7 @@ Clicking a ding opens the exact Slack message or Messages conversation, or searc
 
 ## Needs you
 
-Notifications from the last 24 hours are sorted into Now, Later, or not needed, with a short summary on top. Simple rules catch the obvious ones and Apple's on-device model handles the rest, so nothing leaves the Mac. The model needs macOS 26 with Apple Intelligence on; without it only the rules run and everything else lands under Later.
+Notifications from the last 24 hours are sorted into Now, Later, or not needed. Longer messages get a one-line version of what they ask of you; if that line contains a date, number or name that isn't in the message, it's dropped and you see the original. Simple rules catch the obvious ones and Apple's on-device model handles the rest, so nothing leaves the Mac. The model needs macOS 26 with Apple Intelligence on; without it only the rules run and everything else lands under Later.
 
 It leans toward flagging too much. Use the arrow and x buttons on a row (or the flag in the Feed) to correct it; recent corrections are used as examples for similar notifications. Sounds with no text, like most Chrome tab sounds, can't be sorted.
 

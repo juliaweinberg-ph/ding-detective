@@ -280,7 +280,7 @@ struct ExpandedWidget: View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             VStack(spacing: 14) {
                 header(now: context.date)
-                // Needs you opens with its own summary instead.
+                // Needs you gets the whole height for its list.
                 if store.tab != .needs { HeroCard(store: store, now: context.date) }
                 tabBar
                 Group {
@@ -396,17 +396,6 @@ struct NeedsView: View {
         } else {
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 2) {
-                    if let summary = store.needsSummary {
-                        Text(summary)
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(.white.opacity(0.88))
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(12)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.accent.opacity(0.1)))
-                            .tip("Written on this Mac from the items below. It can get details wrong, so check the item itself.")
-                            .padding(.bottom, 8)
-                    }
                     section("Now", items.filter { $0.ding.triage == .now })
                     section("Later", items.filter { $0.ding.triage != .now })
                     if !OnDeviceModel.isAvailable {
@@ -458,8 +447,14 @@ struct NeedsRow: View {
                             .foregroundStyle(.white.opacity(0.4))
                     }
                 }
+                let ask = store.ask(for: item)
+                if let ask {
+                    Text(ask)
+                        .font(.system(size: 12.5, weight: .medium)).foregroundStyle(.white.opacity(0.95)).lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Text([ding.subtitle, ding.body].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
-                    .font(.system(size: 11.5)).foregroundStyle(.white.opacity(0.62)).lineLimit(2)
+                    .font(.system(size: 11.5)).foregroundStyle(.white.opacity(ask == nil ? 0.62 : 0.42)).lineLimit(ask == nil ? 2 : 1)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }

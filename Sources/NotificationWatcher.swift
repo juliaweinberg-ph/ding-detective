@@ -29,10 +29,11 @@ final class NotificationWatcher {
     private func poll() {
         if db == nil {
             guard openDatabase() else {
-                store.notificationAccess = false
+                if store.notificationAccess { store.notificationAccess = false }
                 return
             }
-            store.notificationAccess = true
+            // Runs on every poll; publishing an unchanged value would redraw the widget each time.
+            if !store.notificationAccess { store.notificationAccess = true }
         }
         if lastRec == 0 {
             // Backfill the last 12 hours so the catalogue has something in it right away.
